@@ -1,13 +1,15 @@
+YASK
+ · YML
 name: "Build NetHunter kernel (tapas / kaze + MT7612U)"
-
+ 
 env:
   OUT_DIR: "out"
   KERNEL_VERSION: "5.15"
   ANDROID_VERSION: "13"
-
+ 
 on:
   workflow_dispatch:
-
+ 
 jobs:
   build-kernel:
     name: "Build kernel"
@@ -30,26 +32,38 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             repo rsync aria2 build-essential bc curl flex cpio git zip \
             dwarves libelf-dev gcc-aarch64-linux-gnu libssl-dev python3 clang lld llvm llvm-dev
-
+ 
       - name: "Setup SWAP 24GB"
         uses: pierotofy/set-swap-space@master
         with:
           swap-size-gb: 24
-
+ 
       - name: "Tune swap"
         run: |
           echo "vm.swappiness=80" | sudo tee -a /etc/sysctl.conf
           sudo sysctl -p
-
+ 
       - name: "Clone kernel source"
         working-directory: ./${{ env.KERNEL_LOC_DIR }}
         run: |
+          # تأكد أن الفرع موجود فعليًا قبل محاولة الاستنساخ، لتفادي فشل غامض لاحقًا
+          if ! git ls-remote --heads ${{ env.KERNEL_REPO }} ${{ env.KERNEL_BRANCH }} | grep -q ${{ env.KERNEL_BRANCH }}; then
+            echo "::error::Branch '${{ env.KERNEL_BRANCH }}' not found in ${{ env.KERNEL_REPO }}"
+            exit 1
+          fi
+ 
           git clone --recursive --branch ${{ env.KERNEL_BRANCH }} \
             ${{ env.KERNEL_REPO }} ${{ env.KERNEL_NAME }} --depth=1
           cd ${{ env.KERNEL_NAME }}
           git log -1 --oneline
-          test -f arch/arm64/configs/${{ env.DEFCONFIG_NAME }}
-
+ 
+          if [ ! -f "arch/arm64/configs/${{ env.DEFCONFIG_NAME }}" ]; then
+            echo "::error::Defconfig arch/arm64/configs/${{ env.DEFCONFIG_NAME }} not found"
+            echo "Available defconfigs:"
+            ls arch/arm64/configs/ || true
+            exit 1
+          fi
+ 
       - name: "Init repo & toolchains"
         working-directory: ${{ env.WORK_DIR }}
         run: |
@@ -57,30 +71,30 @@ jobs:
           repo sync --optimized-fetch --prune --no-clone-bundle --no-tags -j$(nproc --all)
           rm -rf .repo
           rm -rf common
-
+ 
           aria2c -x 16 -s 16 -o prebuilts/clang/host/linux-x86/clang-r614150.tar.gz \
             "https://github.com/yougotme101/clang/releases/download/v1.0.2/clang-r614150.tar.gz"
           mkdir -p prebuilts/clang/host/linux-x86/clang-r614150
           tar -xzf prebuilts/clang/host/linux-x86/clang-r614150.tar.gz \
             -C prebuilts/clang/host/linux-x86/clang-r614150
           rm -f prebuilts/clang/host/linux-x86/clang-r614150.tar.gz
-
+ 
           rm -rf prebuilts/clang/host/linux-x86/clang-3289846 \
                  prebuilts/clang/host/linux-x86/clang-r450784e \
                  prebuilts/clang/host/linux-x86/clang-r547379 \
                  prebuilts/clang/host/linux-x86/clang-r584948 \
                  prebuilts/clang/host/linux-x86/clang-r596125 \
                  prebuilts/clang/host/linux-x86/clang-stable
-
+ 
           sed -i \
             -e 's/^BRANCH=.*/BRANCH=android13-5.15/' \
             -e 's/^CLANG_VERSION=.*/CLANG_VERSION=r614150/' \
             ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.constants
-
+ 
           sed -i '/^DEFCONFIG=gki_defconfig/d' ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.gki
           sed -i '$a\DEFCONFIG=${{ env.DEFCONFIG_NAME }}' ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.gki
           sed -i '/^POST_DEFCONFIG_CMDS="check_defconfig"/d' ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.gki
-
+ 
           sed -i \
             -e '/^KMI_SYMBOL_LIST_STRICT_MODE=/d' \
             -e '/^TRIM_NONLISTED_KMI=/d' \
@@ -91,7 +105,7 @@ jobs:
             -e '/^MODULES_ORDER=/d' \
             -e '/^MODULES_LIST=/d' \
             ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.gki.aarch64
-
+ 
       - name: "Append Makefile flags"
         working-directory: ./${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         run: |
@@ -99,18 +113,18 @@ jobs:
           echo 'KBUILD_CFLAGS += -Wno-uninitialized-const-pointer' >> Makefile
           echo 'KBUILD_CFLAGS += -Wno-implicit-function-declaration' >> Makefile
           echo 'KBUILD_CFLAGS += -Wno-sometimes-uninitialized' >> Makefile
-
+ 
       - name: "Configure kernel + NetHunter wireless"
         working-directory: ./${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         run: |
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
-
-          # تطابق vermagic مع النواة الحالية بالضبط
+ 
+          # تطابق vermagic مع النواة الحالية بالضبط (5.15.202-Ecstasy-v1.2+)
           sed -i '/^CONFIG_LOCALVERSION=/d' "$CONFIG_FILE"
           sed -i '/^CONFIG_LOCALVERSION_AUTO/d' "$CONFIG_FILE"
-          echo "CONFIG_LOCALVERSION=\"-g4b452f39ff49\"" >> "$CONFIG_FILE"
+          echo "CONFIG_LOCALVERSION=\"-Ecstasy-v1.2+\"" >> "$CONFIG_FILE"
           echo "# CONFIG_LOCALVERSION_AUTO is not set" >> "$CONFIG_FILE"
-
+ 
           cat >> "$CONFIG_FILE" << 'EOF'
           CONFIG_MODULES=y
           CONFIG_MODVERSIONS=y
@@ -137,33 +151,40 @@ jobs:
           CONFIG_KALLSYMS=y
           CONFIG_KALLSYMS_ALL=y
           EOF
-
+ 
+          echo "--- defconfig additions applied ---"
+          tail -n 30 "$CONFIG_FILE"
+ 
       - name: "Build kernel"
         working-directory: ${{ env.WORK_DIR }}
         run: |
           LTO=full \
           BUILD_CONFIG=${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.gki.aarch64 \
           build/build.sh -j2
-
+ 
       - name: "Verify build"
         working-directory: ${{ env.WORK_DIR }}
         run: |
+          if [ ! -d out/dist ]; then
+            echo "::error::Build did not produce out/dist — check the 'Build kernel' step log"
+            exit 1
+          fi
           ls -lh out/dist/
           echo "--- config checks ---"
-          grep -E "CONFIG_CFG80211=|CONFIG_MAC80211=|CONFIG_MT76x2U=|CONFIG_MT76x2_COMMON=|CONFIG_LOCALVERSION" out/.config 2>/dev/null || true
-
+          grep -E "CONFIG_CFG80211=|CONFIG_MAC80211=|CONFIG_MT76x2U=|CONFIG_MT76x2_COMMON=|CONFIG_LOCALVERSION" out/.config 2>/dev/null || echo "::warning::Could not read out/.config to verify flags"
+ 
       - name: "Copy kernel image"
         working-directory: ${{ env.WORK_DIR }}/out/dist
         run: |
           cp Image "${{ env.OUTPUT_NAME }}"
-
+ 
       - name: "Upload kernel"
         uses: actions/upload-artifact@v4
         with:
           name: nethunter-kernel
           path: ${{ env.WORK_DIR }}/out/dist/${{ env.OUTPUT_NAME }}
           retention-days: 3
-
+ 
   package-kernel:
     name: "Package kernel"
     runs-on: ubuntu-latest
@@ -173,7 +194,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: ./artifacts/
-
+ 
       - name: "Create flashable ZIP"
         run: |
           set -e
@@ -183,10 +204,11 @@ jobs:
           ZIP_NAME="AnyKernel3_YASK-NetHunter_$(date +'%Y-%m-%d').zip"
           zip -r9 "../$ZIP_NAME" * -x .git/*
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-
+ 
       - name: "Upload ZIP"
         uses: actions/upload-artifact@v4
         with:
           name: nethunter-zip
           path: AnyKernel3_YASK-NetHunter_*.zip
           retention-days: 3
+ 
